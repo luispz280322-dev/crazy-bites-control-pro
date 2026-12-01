@@ -3,13 +3,111 @@
 <div id="app" class="hide"><header><h1>CRAZY BITES <span class="small">CONTROL PRO</span></h1><button id="logout" class="secondary">Salir</button></header><main><div class="nav" id="nav"><button data-tab="inicio" class="selected">Inicio</button><button data-tab="categorias">Categorías</button><button data-tab="productos">Productos</button><button data-tab="inventario">Inventario</button><button data-tab="ventas">Ventas</button><button data-tab="compras">Compras</button><button data-tab="caja">Caja</button><button data-tab="gastos">Gastos</button></div><p id="notice"></p><div id="content"></div></main></div>
 <script>
 const SUPABASE_URL='https://neoghgakzgnejrtlwshm.supabase.co';const SUPABASE_PUBLISHABLE_KEY='sb_publishable_LaokjpuerjXCu8X1p1hocQ_SBwtOvAO';const db=supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);let cats=[],prods=[],sales=[],expenses=[],cashSession=null,tab='inicio';const el=id=>document.getElementById(id);const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(n)||0);const safe=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));function notice(s){el('notice').textContent=s||''}function localDate(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
+ 
+async function printLastCashCut(){
+  const w=window.open('','_blank');
+  if(!w)return notice('Permite las ventanas emergentes para generar el PDF.');
+
+  try{
+    const {data:s,error:se}=await db.from('cb_cash_sessions')
+      .select('*')
+      .eq('status','closed')
+      .order('closed_at',{ascending:false})
+      .limit(1)
+      .maybeSingle();
+
+    if(se)throw se;
+    if(!s)throw new Error('Todavía no hay cortes de caja cerrados.');
+
+    const [sr,er]=await Promise.all([
+      db.from('cb_sales')
+        .select('total,payment_method,status,created_at')
+        .eq('cash_session_id',s.id)
+        .eq('status','completed')
+        .order('created_at'),
+      db.from('cb_expenses')
+        .select('description,amount,category,payment_method,expense_date,created_at')
+        .eq('cash_session_id',s.id)
+        .order('created_at')
+    ]);
+
+    if(sr.error)throw sr.error;
+    if(er.error)throw er.error;
+
+    const ventas=sr.data||[];
+    const gastos=er.data||[];
+    const suma=(arr,metodo)=>arr
+      .filter(x=>x.payment_method===metodo)
+      .reduce((a,x)=>a+Number(x.total??x.amount??0),0);
+
+    const efectivo=suma(ventas,'efectivo');
+    const tarjeta=suma(ventas,'tarjeta');
+    const transferencia=suma(ventas,'transferencia');
+    const otros=suma(ventas,'otro');
+    const gastosEfectivo=suma(gastos,'efectivo');
+    const gastosOtros=gastos.reduce((a,x)=>a+
+      (x.payment_method==='efectivo'?0:Number(x.amount)||0),0);
+
+    const filasVentas=ventas.map(x=>
+      `<tr><td>${safe(new Date(x.created_at).toLocaleString('es-MX'))}</td><td>Venta</td><td>${safe(x.payment_method)}</td><td>${money(x.total)}</td></tr>`
+    ).join('');
+
+    const filasGastos=gastos.map(x=>
+      `<tr><td>${safe(x.expense_date||x.created_at)}</td><td>${safe(x.description)}</td><td>Gasto: ${safe(x.payment_method)}</td><td>-${money(x.amount)}</td></tr>`
+    ).join('');
+
+    w.document.write(`<!doctype html><html lang="es"><head>
+      <meta charset="utf-8"><title>Corte de caja</title>
+      <style>
+      body{font:14px Arial,sans-serif;color:#222;margin:25px}
+      h1,h2{text-align:center}h1{font-size:22px}
+      .dato{margin:7px 0}
+      table{width:100%;border-collapse:collapse;margin-top:15px}
+      th,td{border-bottom:1px solid #ccc;padding:8px;text-align:left}
+      .total{font-weight:bold;font-size:17px}
+      .center{text-align:center}
+      @media print{button{display:none}body{margin:10mm}}
+      </style></head><body>
+      <h1>CRAZY BITES</h1><h2>COMPROBANTE DE CORTE DE CAJA</h2>
+      <p class="center">Corte de caja diario</p>
+      <hr>
+      <p class="dato"><b>Apertura:</b> ${safe(new Date(s.opened_at).toLocaleString('es-MX'))}</p>
+      <p class="dato"><b>Cierre:</b> ${safe(new Date(s.closed_at).toLocaleString('es-MX'))}</p>
+      <p class="dato"><b>Fondo inicial:</b> ${money(s.opening_amount)}</p>
+      <h3>Resumen de ventas</h3>
+      <p>Efectivo: ${money(efectivo)}</p>
+      <p>Tarjeta: ${money(tarjeta)}</p>
+      <p>Transferencia: ${money(transferencia)}</p>
+      <p>Otros: ${money(otros)}</p>
+      <h3>Resumen de gastos</h3>
+      <p>Pagados en efectivo: ${money(gastosEfectivo)}</p>
+      <p>Otros métodos: ${money(gastosOtros)}</p>
+      <h3>Resultado del corte</h3>
+      <p> <b>Efectivo esperado:</b> ${money(s.expected_amount)}</p>
+      <p><b>Efectivo contado:</b> ${money(s.closing_amount)}</p>
+      <p class="total"><b>Diferencia:</b> ${money(s.difference)}</p>
+      <h3>Detalle de movimientos</h3>
+      <table><tr><th>Fecha</th><th>Concepto</th><th>Tipo / Pago</th><th>Importe</th></tr>
+      ${filasVentas}${filasGastos||'<tr><td colspan="4">Sin gastos registrados</td></tr>'}
+      </table>
+      <p class="center">Gracias por tu preferencia</p>
+      <p class="center">CRAZY BITES CONTROL PRO</p>
+      <button onclick="window.print()">Imprimir / Guardar como PDF</button>
+      </body></html>`);
+    w.document.close();
+  }catch(e){
+    w.close();
+    notice('No se pudo generar el comprobante: '+e.message);
+  }
+}
+
 async function load(){const r=await Promise.all([db.from('cb_categories').select('*').order('name'),db.from('cb_products').select('*').order('name'),db.from('cb_sales').select('id,total,status,payment_method,created_at').order('created_at',{ascending:false}).limit(100),db.from('cb_expenses').select('id,description,amount,category,payment_method,expense_date,created_at,cash_session_id').order('created_at',{ascending:false}).limit(100),db.from('cb_cash_sessions').select('id,opening_amount,closing_amount,expected_amount,difference,status,opened_at,closed_at').eq('status','open').order('opened_at',{ascending:false}).limit(1)]);for(const x of r)if(x.error)throw x.error;[cats,prods,sales,expenses]=r.slice(0,4).map(x=>x.data||[]);cashSession=(r[4].data||[])[0]||null}
 async function enter(){try{await load();el('login').classList.add('hide');el('app').classList.remove('hide');render()}catch(e){el('loginError').textContent='No se pudo cargar la base: '+e.message}}el('signin').onsubmit=async e=>{e.preventDefault();el('loginError').textContent='Conectando…';const {error}=await db.auth.signInWithPassword({email:el('email').value.trim(),password:el('password').value});if(error){el('loginError').textContent=error.message;return}await enter()};el('logout').onclick=async()=>{await db.auth.signOut();location.reload()};el('nav').onclick=e=>{const b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;render()};
 function render(){document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('selected',b.dataset.tab===tab));const c=el('content');if(tab==='inicio'){c.innerHTML=`<h2>Resumen del negocio</h2><div class="grid"><div class="card">Productos activos<div class="stat">${prods.filter(p=>p.active).length}</div></div><div class="card">Productos con stock bajo<div class="stat">${prods.filter(p=>Number(p.stock)<=Number(p.min_stock)).length}</div></div><div class="card">Margen objetivo<div class="stat">40%</div></div><div class="card">Ventas registradas<div class="stat">${sales.length}</div></div></div><div class="card"><h3>Bienvenido a Crazy Bites</h3><p>Administra categorías, productos e inventario.</p></div>`}
 else if(tab==='categorias'){c.innerHTML=`<div class="card"><h2>Nueva categoría</h2><form id="catForm"><label>Nombre</label><input name="name" required maxlength="100"><button>Guardar categoría</button></form></div><div class="card"><h2>Categorías</h2>${cats.length?cats.map(x=>`<p>${safe(x.name)}</p>`).join(''):'<p class="muted">No hay categorías</p>'}</div>`;el('catForm').onsubmit=async e=>{e.preventDefault();const name=new FormData(e.target).get('name').trim();const {error}=await db.from('cb_categories').insert({name});if(error)return notice('Error: '+error.message);await refresh('Categoría guardada')}}
 else if(tab==='productos'){c.innerHTML=`<div class="card"><h2>Agregar producto</h2><form id="productForm"><label>Nombre</label><input name="name" required><label>Categoría</label><select name="category_id"><option value="">Sin categoría</option>${cats.map(x=>`<option value="${x.id}">${safe(x.name)}</option>`).join('')}</select><div class="grid"><div><label>Precio de venta</label><input name="sale_price" type="number" step="0.01" min="0" required></div><div><label>Costo</label><input name="cost_price" type="number" step="0.01" min="0" required></div><div><label>Existencia inicial</label><input name="stock" type="number" step="0.001" min="0" value="0" required></div><div><label>Existencia mínima</label><input name="min_stock" type="number" step="0.001" min="0" value="0" required></div></div><label>Unidad</label><select name="unit"><option>pieza</option><option>kg</option><option>g</option><option>litro</option><option>ml</option><option>paquete</option></select><button>Guardar producto</button></form></div><div class="card scroll"><h2>Catálogo</h2><table><tr><th>Producto</th><th>Venta</th><th>Costo</th><th>Margen</th><th>Stock</th></tr>${prods.map(p=>{let m=Number(p.sale_price)>0?(Number(p.sale_price)-Number(p.cost_price))/Number(p.sale_price)*100:0;return `<tr><td>${safe(p.name)}</td><td>${money(p.sale_price)}</td><td>${money(p.cost_price)}</td><td style="color:${m<40?'#f99':'#9d9'}">${m.toFixed(1)}%</td><td>${p.stock}</td></tr>`}).join('')}</table></div>`;el('productForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const row={name:f.get('name').trim(),category_id:f.get('category_id')||null,sale_price:Number(f.get('sale_price')),cost_price:Number(f.get('cost_price')),stock:Number(f.get('stock')),min_stock:Number(f.get('min_stock')),unit:f.get('unit'),active:true};const {error}=await db.from('cb_products').insert(row);if(error)return notice('Error: '+error.message);await refresh('Producto guardado')}}
 else if(tab==='inventario'){c.innerHTML=`<div class="card scroll"><h2>Inventario</h2><table><tr><th>Producto</th><th>Existencia</th><th>Mínimo</th><th>Estado</th></tr>${prods.map(p=>`<tr><td>${safe(p.name)}</td><td>${p.stock} ${safe(p.unit)}</td><td>${p.min_stock}</td><td>${Number(p.stock)<=Number(p.min_stock)?'Bajo':'Correcto'}</td></tr>`).join('')}</table></div>`}
-else if(tab==='caja'){if(cashSession){c.innerHTML=`<div class="card"><h2>Caja abierta</h2><p>Abierta: ${new Date(cashSession.opened_at).toLocaleString('es-MX')}</p><div class="grid"><div>Fondo inicial<div class="stat">${money(cashSession.opening_amount)}</div></div><div>Efectivo esperado<div class="stat">${money(cashSession.expected_amount)}</div></div></div><p class="muted">Las ventas en efectivo aumentan el efectivo esperado y los gastos pagados en efectivo lo disminuyen. Los pagos con tarjeta y transferencia no modifican el efectivo físico.</p><h3>Cerrar caja</h3><form id="closeCashForm"><label>Efectivo contado (MXN)</label><input name="counted" type="number" min="0" step="0.01" required><button type="submit">Cerrar caja y generar corte</button></form></div>`;el('closeCashForm').onsubmit=async e=>{e.preventDefault();const counted=Number(new FormData(e.target).get('counted'));if(!Number.isFinite(counted)||counted<0)return notice('Escribe un importe válido.');if(!confirm('¿Confirmas el cierre? Esta acción cierra la sesión.'))return;const {data,error}=await db.rpc('cb_close_cash',{p_counted_amount:counted});if(error)return notice('No se pudo cerrar la caja: '+error.message);const result=Array.isArray(data)?data[0]:data;await refresh(`Caja cerrada. Efectivo esperado: ${money(result?.expected_cash)}. Diferencia: ${money(result?.difference)}.`)}}else{c.innerHTML=`<div class="card"><h2>Apertura de caja</h2><p class="muted">No hay una caja abierta. Registra el fondo inicial para comenzar la jornada.</p><form id="openCashForm"><label>Fondo inicial (MXN)</label><input name="opening" type="number" min="0" step="0.01" value="0" required><button type="submit">Abrir caja</button></form></div>`;el('openCashForm').onsubmit=async e=>{e.preventDefault();const opening=Number(new FormData(e.target).get('opening'));if(!Number.isFinite(opening)||opening<0)return notice('El fondo inicial no puede ser negativo.');if(!confirm(`¿Abrir caja con ${money(opening)}?`))return;const {error}=await db.rpc('cb_open_cash',{p_opening_amount:opening});if(error)return notice('No se pudo abrir la caja: '+error.message);await refresh('Caja abierta correctamente.')}}}
+else if(tab==='caja'){if(cashSession){c.innerHTML=`<div class="card"><h2>Caja abierta</h2><p>Abierta: ${new Date(cashSession.opened_at).toLocaleString('es-MX')}</p><div class="grid"><div>Fondo inicial<div class="stat">${money(cashSession.opening_amount)}</div></div><div>Efectivo esperado<div class="stat">${money(cashSession.expected_amount)}</div></div></div><p class="muted">Las ventas en efectivo aumentan el efectivo esperado y los gastos pagados en efectivo lo disminuyen. Los pagos con tarjeta y transferencia no modifican el efectivo físico.</p><h3>Cerrar caja</h3><form id="closeCashForm"><label>Efectivo contado (MXN)</label><input name="counted" type="number" min="0" step="0.01" required><button type="submit">Cerrar caja y generar corte</button></form></div>`;el('closeCashForm').onsubmit=async e=>{e.preventDefault();const counted=Number(new FormData(e.target).get('counted'));if(!Number.isFinite(counted)||counted<0)return notice('Escribe un importe válido.');if(!confirm('¿Confirmas el cierre? Esta acción cierra la sesión.'))return;const {data,error}=await db.rpc('cb_close_cash',{p_counted_amount:counted});if(error)return notice('No se pudo cerrar la caja: '+error.message);const result=Array.isArray(data)?data[0]:data;await refresh(`Caja cerrada. Efectivo esperado: ${money(result?.expected_cash)}. Diferencia: ${money(result?.difference)}.`)}}else{c.innerHTML=`<div class="card"><h2>Apertura de caja</h2><p class="muted">No hay una caja abierta. Registra el fondo inicial para comenzar la jornada.</p><form id="openCashForm"><label>Fondo inicial (MXN)</label><input name="opening" type="number" min="0" step="0.01" value="0" required><button type="submit">Abrir caja</button></form><button type="button" onclick="printLastCashCut()">Generar PDF del último corte</button></div>`;el('openCashForm').onsubmit=async e=>{e.preventDefault();const opening=Number(new FormData(e.target).get('opening'));if(!Number.isFinite(opening)||opening<0)return notice('El fondo inicial no puede ser negativo.');if(!confirm(`¿Abrir caja con ${money(opening)}?`))return;const {error}=await db.rpc('cb_open_cash',{p_opening_amount:opening});if(error)return notice('No se pudo abrir la caja: '+error.message);await refresh('Caja abierta correctamente.')}}}
 else if(tab==='gastos'){c.innerHTML=`<div class="card"><h2>Registrar gasto</h2>${cashSession?'<p class="muted">Caja abierta: puedes registrar gastos de esta jornada.</p>':'<p class="muted">Abre la caja antes de registrar gastos.</p>'}<form id="expenseForm"><label>Concepto del gasto</label><input name="description" maxlength="200" placeholder="Ej. Compra de servilletas" required ${cashSession?'':'disabled'}><div class="grid"><div><label>Importe (MXN)</label><input name="amount" type="number" min="0.01" step="0.01" required ${cashSession?'':'disabled'}></div><div><label>Fecha</label><input name="expense_date" type="date" value="${localDate()}" required ${cashSession?'':'disabled'}></div></div><label>Categoría</label><select name="category" ${cashSession?'':'disabled'}><option value="">Selecciona categoría</option><option>Insumos</option><option>Mercancía</option><option>Servicios</option><option>Transporte</option><option>Renta</option><option>Otros</option></select><label>Método de pago</label><select name="payment_method" required ${cashSession?'':'disabled'}><option value="efectivo">Efectivo</option><option value="tarjeta">Tarjeta</option><option value="transferencia">Transferencia</option><option value="otro">Otro</option></select><button type="submit" ${cashSession?'':'disabled'}>Guardar gasto</button></form></div><div class="card scroll"><h2>Últimos gastos</h2><table><tr><th>Fecha</th><th>Concepto</th><th>Categoría</th><th>Pago</th><th>Importe</th></tr>${expenses.length?expenses.map(x=>`<tr><td>${safe(x.expense_date||'')}</td><td>${safe(x.description)}</td><td>${safe(x.category||'—')}</td><td>${safe(x.payment_method||'—')}</td><td>${money(x.amount)}</td></tr>`).join(''):'<tr><td colspan="5" class="muted">Todavía no hay gastos registrados</td></tr>'}</table></div>`;el('expenseForm').onsubmit=async e=>{e.preventDefault();if(!cashSession)return notice('Primero debes abrir la caja.');const f=new FormData(e.target),amount=Number(f.get('amount'));if(!Number.isFinite(amount)||amount<=0)return notice('Escribe un importe mayor que cero.');const {error}=await db.rpc('cb_register_expense',{p_description:String(f.get('description')).trim(),p_amount:amount,p_category:String(f.get('category')||''),p_payment_method:String(f.get('payment_method')),p_expense_date:String(f.get('expense_date'))});if(error)return notice('No se pudo guardar el gasto: '+error.message);await refresh('Gasto registrado correctamente.')}}
 else if(tab==='ventas'){
 c.innerHTML=`<div class="card">
