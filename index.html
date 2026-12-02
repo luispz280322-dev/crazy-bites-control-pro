@@ -119,7 +119,71 @@ async function printLastCashCut(){
 async function load(){const r=await Promise.all([db.from('cb_categories').select('*').order('name'),db.from('cb_products').select('*').order('name'),db.from('cb_sales').select('id,total,status,payment_method,created_at').order('created_at',{ascending:false}).limit(100),db.from('cb_expenses').select('id,description,amount,category,payment_method,expense_date,created_at,cash_session_id').order('created_at',{ascending:false}).limit(100),db.from('cb_cash_sessions').select('id,opening_amount,closing_amount,expected_amount,difference,status,opened_at,closed_at').eq('status','open').order('opened_at',{ascending:false}).limit(1)]);for(const x of r)if(x.error)throw x.error;[cats,prods,sales,expenses]=r.slice(0,4).map(x=>x.data||[]);cashSession=(r[4].data||[])[0]||null}
 async function enter(){try{await load();el('login').classList.add('hide');el('app').classList.remove('hide');render()}catch(e){el('loginError').textContent='No se pudo cargar la base: '+e.message}}el('signin').onsubmit=async e=>{e.preventDefault();el('loginError').textContent='Conectando…';const {error}=await db.auth.signInWithPassword({email:el('email').value.trim(),password:el('password').value});if(error){el('loginError').textContent=error.message;return}await enter()};el('logout').onclick=async()=>{await db.auth.signOut();location.reload()};el('nav').onclick=e=>{const b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;render()};
 function render(){document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('selected',b.dataset.tab===tab));const c=el('content');if(tab==='inicio'){c.innerHTML=`<h2>Resumen del negocio</h2><div class="grid"><div class="card">Productos activos<div class="stat">${prods.filter(p=>p.active).length}</div></div><div class="card">Productos con stock bajo<div class="stat">${prods.filter(p=>Number(p.stock)<=Number(p.min_stock)).length}</div></div><div class="card">Margen objetivo<div class="stat">40%</div></div><div class="card">Ventas registradas<div class="stat">${sales.length}</div></div></div><div class="card"><h3>Bienvenido a Crazy Bites</h3><p>Administra categorías, productos e inventario.</p></div>`}
-else if(tab==='categorias'){c.innerHTML=`<div class="card"><h2>Nueva categoría</h2><form id="catForm"><label>Nombre</label><input name="name" required maxlength="100"><button>Guardar categoría</button></form></div><div class="card"><h2>Categorías</h2>${cats.length?cats.map(x=>`<p>${safe(x.name)}</p>`).join(''):'<p class="muted">No hay categorías</p>'}</div>`;el('catForm').onsubmit=async e=>{e.preventDefault();const name=new FormData(e.target).get('name').trim();const {error}=await db.from('cb_categories').insert({name});if(error)return notice('Error: '+error.message);await refresh('Categoría guardada')}}
+
+else if(tab==='categorias'){
+c.innerHTML=`
+<div class="card">
+<h2>Nueva categoría</h2>
+<form id="catForm">
+<label>Nombre</label>
+<input name="name" required maxlength="100">
+<button>Guardar categoría</button>
+</form>
+</div>
+<div class="card">
+<h2>Administrar categorías</h2>
+${cats.length?cats.map(x=>`
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #3b362b">
+<strong>${safe(x.name)}</strong>
+<div>
+<button type="button" class="secondary" data-edit-category="${x.id}">Editar</button>
+<button type="button" style="background:#8b3030;color:white" data-delete-category="${x.id}">Eliminar</button>
+</div>
+</div>
+`).join(''):'<p class="muted">No hay categorías</p>'}
+</div>`;
+
+el('catForm').onsubmit=async e=>{
+e.preventDefault();
+const name=String(new FormData(e.target).get('name')||'').trim();
+if(!name)return notice('Escribe el nombre de la categoría.');
+const {error}=await db.from('cb_categories').insert({name});
+if(error)return notice('No se pudo guardar: '+error.message);
+await refresh('Categoría guardada correctamente.');
+};
+
+c.querySelectorAll('[data-edit-category]').forEach(b=>{
+b.onclick=async()=>{
+const id=b.dataset.editCategory;
+const actual=cats.find(x=>x.id===id);
+if(!actual)return;
+const nuevo=prompt('Escribe el nuevo nombre:',actual.name);
+if(nuevo===null)return;
+const name=nuevo.trim();
+if(!name)return notice('El nombre no puede estar vacío.');
+const {data,error}=await db.from('cb_categories')
+.update({name}).eq('id',id).select('id').maybeSingle();
+if(error)return notice('No se pudo editar: '+error.message);
+if(!data)return notice('No se pudo confirmar el cambio. Verifica tus permisos.');
+await refresh('Categoría actualizada correctamente.');
+};
+});
+
+c.querySelectorAll('[data-delete-category]').forEach(b=>{
+b.onclick=async()=>{
+const id=b.dataset.deleteCategory;
+const actual=cats.find(x=>x.id===id);
+if(!actual)return;
+if(!confirm('¿Eliminar la categoría "'+actual.name+'"?'))return;
+const {data,error}=await db.from('cb_categories')
+.delete().eq('id',id).select('id');
+if(error)return notice('No se pudo eliminar. Puede tener productos asociados. Detalle: '+error.message);
+if(!data||!data.length)return notice('No se eliminó la categoría. Verifica tus permisos.');
+await refresh('Categoría eliminada correctamente.');
+};
+});
+}
+
 else if(tab==='productos'){c.innerHTML=`<div class="card"><h2>Agregar producto</h2><form id="productForm"><label>Nombre</label><input name="name" required><label>Categoría</label><select name="category_id"><option value="">Sin categoría</option>${cats.map(x=>`<option value="${x.id}">${safe(x.name)}</option>`).join('')}</select><div class="grid"><div><label>Precio de venta</label><input name="sale_price" type="number" step="0.01" min="0" required></div><div><label>Costo</label><input name="cost_price" type="number" step="0.01" min="0" required></div><div><label>Existencia inicial</label><input name="stock" type="number" step="0.001" min="0" value="0" required></div><div><label>Existencia mínima</label><input name="min_stock" type="number" step="0.001" min="0" value="0" required></div></div><label>Unidad</label><select name="unit"><option>pieza</option><option>kg</option><option>g</option><option>litro</option><option>ml</option><option>paquete</option></select><button>Guardar producto</button></form></div><div class="card scroll"><h2>Catálogo</h2><table>
 <tr>
 <th>Producto</th>
