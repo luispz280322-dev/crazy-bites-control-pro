@@ -210,6 +210,9 @@ return `<tr>
 <td>
 <button type="button" class="secondary"
 data-edit-product="${safe(p.id)}">Editar</button>
+
+<button type="button"
+data-edit-cost="${safe(p.id)}">Modificar costo</button>
 </td>
 </tr>`;
 }).join('')}
@@ -292,7 +295,51 @@ return notice('No se confirmó el cambio. Verifica los permisos.');
 await refresh('¡Precios actualizados correctamente!');
 };
 });
+// MODIFICAR COSTO INDEPENDIENTEMENTE
+c.querySelectorAll('[data-edit-cost]').forEach(b=>{
+b.onclick=async()=>{
 
+const p=prods.find(x=>
+String(x.id)===String(b.dataset.editCost)
+);
+
+if(!p)return notice('Producto no encontrado.');
+
+const nuevo=prompt(
+'Nuevo costo de compra de '+p.name+':',
+String(p.cost_price)
+);
+
+if(nuevo===null)return;
+
+if(!nuevo.trim())
+return notice('Ingresa un costo válido.');
+
+const cost=Number(nuevo);
+
+if(!Number.isFinite(cost)||cost<0)
+return notice('El costo debe ser un número válido.');
+
+if(!confirm(
+'¿Actualizar únicamente el costo de '+p.name+'?'
+))return;
+
+const {data,error}=await db
+.from('cb_products')
+.update({cost_price:cost})
+.eq('id',p.id)
+.select('id')
+.maybeSingle();
+
+if(error)
+return notice('Error al actualizar costo: '+error.message);
+
+if(!data)
+return notice('No se pudo confirmar el cambio.');
+
+await refresh('¡Costo actualizado correctamente!');
+};
+});
 }
 
 else if(tab==='inventario'){
